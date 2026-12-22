@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">DCP Studio</string>
+    <string name="step_import">Import</string>
+    <string name="step_align">Align</string>
+    <string name="step_profile">Profile</string>
+    <string name="action_import_dng">Import DNG / RAW</string>
+    <string name="action_reset_grid">Reset Grid</string>
+    <string name="action_solve_profile">Sample &amp; Solve</string>
+    <string name="action_export_dcp">Export .dcp Profile</string>
+    <string name="action_new_capture">New DNG</string>
+    <string name="hero_title">Precision Camera Profiles</string>
+    <string name="hero_subtitle">Generate genuine binary Adobe DNG Camera Profiles (.dcp) from a 24-patch ColorChecker Classic linear RAW or Bayer DNG capture.</string>
+    <string name="align_instruction">Drag the four corner pins onto the outer edges of the 4×6 ColorChecker. Patch #1 (Dark Skin) should sit top-left and #24 (Black) bottom-right.</string>
+    <string name="cd_corner_pin_canvas">Interactive 4 by 6 ColorChecker corner-pin alignment grid</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_dismiss">Dismiss message</string>
+    <string name="cd_reset">Reset corner pins</string>
+    <string name="cd_rotate_hint">Patch numbering runs left-to-right, top-to-bottom (1–24).</string>
+</resources>

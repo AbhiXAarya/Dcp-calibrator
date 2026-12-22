@@ -1,0 +1,6 @@
+{
+  "name": "DCP Studio",
+  "description": "Generate valid Adobe DNG Camera Profiles (.dcp) from 24-patch ColorChecker RAW/DNG captures using least-squares ColorMatrix1 regression and binary TIFF serialization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
