@@ -7,7 +7,10 @@ import com.example.dng.TiffReader
 import com.example.model.ColorCheckerRef
 import com.example.model.DcpProfile
 import com.example.model.DngMetadata
+import com.example.model.HueBand
+import com.example.model.HueBandAdjustment
 import com.example.model.LinearRgb
+import com.example.model.ManualColorTuning
 import com.example.model.QuadCorners
 import com.example.model.SampledPatch
 import org.junit.Assert.assertEquals
@@ -166,5 +169,65 @@ class DcpPipelineTest {
     assertEquals(LinearRgb(0.25, 0.20, 0.15).r, p0.r, 1e-3)
     assertEquals(LinearRgb(0.25, 0.20, 0.15).g, p0.g, 1e-3)
     assertEquals(LinearRgb(0.25, 0.20, 0.15).b, p0.b, 1e-3)
+  }
+
+  @Test
+  fun manualColorTuningNeutralizesGreenAndPopsRedInSerializedDcp() {
+    val refs = ColorCheckerRef.PATCHES
+    val sampled = refs.map { ref ->
+      SampledPatch(
+        index = ref.index,
+        row = ref.row,
+        col = ref.col,
+        name = ref.name,
+        linearRgb = LinearRgb(ref.xyzD50.x * 0.6, ref.xyzD50.y * 0.6, ref.xyzD50.z * 0.6),
+        stdDev = LinearRgb(0.0, 0.0, 0.0),
+        sampleCount = 64,
+      )
+    }
+
+    val manual = ManualColorTuning()
+      .withBandAdjustment(HueBand.GREEN, HueBandAdjustment.NEUTRAL)
+      .withBandAdjustment(HueBand.RED, HueBandAdjustment(saturation = 1.6f))
+
+    val profile = ColorMathEngine.computeProfile(
+      patches = sampled,
+      uniqueCameraModel = "Test Cam",
+      profileName = "Pop Red Mono Green",
+      calibrationIlluminant1 = DngMetadata.ILLUMINANT_D65,
+      includeHueSatMap = false, // Verify manual edits still force HueSatMap emission
+      manualTuning = manual,
+    )
+
+    val hsm = profile.hueSatMap1
+    assertNotNull(hsm)
+    hsm!!
+
+    // Check neutral axis lock (sat == 0) across all hue slices
+    for (hi in 0 until hsm.hueDivs) {
+      val idx = hi * hsm.satDivs * 3
+      assertEquals(0f, hsm.data[idx], 1e-6f)
+      assertEquals(1f, hsm.data[idx + 1], 1e-6f)
+      assertEquals(1f, hsm.data[idx + 2], 1e-6f)
+    }
+
+    // Green slice (~120 deg -> hueIdx 12) at full sat should be strongly desaturated (~0.0)
+    val greenSatScale = hsm.data[(12 * hsm.satDivs + (hsm.satDivs - 1)) * 3 + 1]
+    assertTrue("Expected green satScale near 0.0, got $greenSatScale", greenSatScale < 0.05f)
+
+    // Red slice (~10 deg -> hueIdx 1) at full sat should be boosted (~1.6)
+    val redSatScale = hsm.data[(1 * hsm.satDivs + (hsm.satDivs - 1)) * 3 + 1]
+    assertTrue("Expected red satScale > 1.45, got $redSatScale", redSatScale > 1.45f)
+
+    // Verify HueSatMap tags are written into binary .dcp
+    val bytes = DcpBinaryWriter.serialize(
+      profile = profile,
+      includeForwardMatrix = true,
+      includeHueSatMap = true,
+    )
+    val summary = DcpBinaryWriter.inspect(bytes)
+    val tagIds = summary.tags.map { it.tagId }
+    assertTrue(tagIds.contains(DcpBinaryWriter.TAG_PROFILE_HUE_SAT_MAP_DIMS))
+    assertTrue(tagIds.contains(DcpBinaryWriter.TAG_PROFILE_HUE_SAT_MAP_DATA_1))
   }
 }

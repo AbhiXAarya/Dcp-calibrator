@@ -127,13 +127,16 @@ fun StepProgressRail(
 fun DeltaESummaryBanner(
   profile: DcpProfile,
   modifier: Modifier = Modifier,
+  isManualLookActive: Boolean = false,
 ) {
   val qualityColor = when {
+    isManualLookActive -> MaterialTheme.colorScheme.secondary
     profile.meanDeltaE <= 1.5 -> MaterialTheme.colorScheme.tertiary
     profile.meanDeltaE <= 3.0 -> MaterialTheme.colorScheme.primary
     else -> MaterialTheme.colorScheme.error
   }
   val qualityLabel = when {
+    isManualLookActive -> "CUSTOM DCP LOOK"
     profile.meanDeltaE <= 1.5 -> "REFERENCE GRADE"
     profile.meanDeltaE <= 3.0 -> "STUDIO ACCURATE"
     else -> "CHECK ALIGNMENT"
@@ -156,7 +159,11 @@ fun DeltaESummaryBanner(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           Icon(
-            imageVector = if (profile.meanDeltaE <= 3.0) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
+            imageVector = if (isManualLookActive || profile.meanDeltaE <= 3.0) {
+              Icons.Outlined.CheckCircle
+            } else {
+              Icons.Outlined.WarningAmber
+            },
             contentDescription = null,
             tint = qualityColor,
             modifier = Modifier.size(18.dp),

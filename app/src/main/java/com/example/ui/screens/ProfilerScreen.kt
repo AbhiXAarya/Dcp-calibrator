@@ -77,9 +77,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.color.ColorMathEngine
 import com.example.model.ColorCheckerRef
+import com.example.model.ColorTuningMode
 import com.example.model.DcpProfile
 import com.example.model.DngMetadata
+import com.example.model.HueBand
+import com.example.model.HueBandAdjustment
 import com.example.ui.components.BinaryStructureCard
+import com.example.ui.components.ColorTuningCard
 import com.example.ui.components.CornerPinOverlay
 import com.example.ui.components.DeltaESummaryBanner
 import com.example.ui.components.MatrixCard
@@ -246,6 +250,11 @@ fun ProfilerScreen(
               onForwardMatrixToggle = viewModel::updateIncludeForwardMatrix,
               onLegacyMagicToggle = viewModel::updateUseLegacyCrMagic,
               onEmbedPolicyChange = viewModel::updateEmbedPolicy,
+              onTuningModeChange = viewModel::updateColorTuningMode,
+              onSelectHueBand = viewModel::selectHueBand,
+              onGlobalSaturationChange = viewModel::updateGlobalSaturation,
+              onBandAdjustmentChange = viewModel::updateBandAdjustment,
+              onResetAllTuning = viewModel::resetAllManualTuning,
               onExportClick = { saveDcpLauncher.launch(viewModel.suggestedFileName()) },
             )
           }
@@ -549,6 +558,11 @@ private fun InspectStepContent(
   onForwardMatrixToggle: (Boolean) -> Unit,
   onLegacyMagicToggle: (Boolean) -> Unit,
   onEmbedPolicyChange: (Int) -> Unit,
+  onTuningModeChange: (ColorTuningMode) -> Unit,
+  onSelectHueBand: (HueBand) -> Unit,
+  onGlobalSaturationChange: (Float) -> Unit,
+  onBandAdjustmentChange: (HueBand, HueBandAdjustment) -> Unit,
+  onResetAllTuning: () -> Unit,
   onExportClick: () -> Unit,
 ) {
   val profile = uiState.computedProfile ?: return
@@ -570,12 +584,29 @@ private fun InspectStepContent(
             contentPadding = PaddingValues(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
           ) {
-            item { DeltaESummaryBanner(profile) }
+            item {
+              DeltaESummaryBanner(
+                profile = profile,
+                isManualLookActive = uiState.isManualLookActive,
+              )
+            }
             item {
               PatchComparisonGrid(
                 errors = profile.patchErrors,
                 selectedPatchIndex = selectedPatch,
                 onSelectPatch = { selectedPatch = it },
+              )
+            }
+            item {
+              ColorTuningCard(
+                mode = uiState.colorTuningMode,
+                manualTuning = uiState.manualTuning,
+                selectedBand = uiState.selectedHueBand,
+                onModeChange = onTuningModeChange,
+                onSelectBand = onSelectHueBand,
+                onGlobalSaturationChange = onGlobalSaturationChange,
+                onBandAdjustmentChange = onBandAdjustmentChange,
+                onResetAll = onResetAllTuning,
               )
             }
           }
@@ -627,12 +658,29 @@ private fun InspectStepContent(
           contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-          item { DeltaESummaryBanner(profile) }
+          item {
+            DeltaESummaryBanner(
+              profile = profile,
+              isManualLookActive = uiState.isManualLookActive,
+            )
+          }
           item {
             PatchComparisonGrid(
               errors = profile.patchErrors,
               selectedPatchIndex = selectedPatch,
               onSelectPatch = { selectedPatch = it },
+            )
+          }
+          item {
+            ColorTuningCard(
+              mode = uiState.colorTuningMode,
+              manualTuning = uiState.manualTuning,
+              selectedBand = uiState.selectedHueBand,
+              onModeChange = onTuningModeChange,
+              onSelectBand = onSelectHueBand,
+              onGlobalSaturationChange = onGlobalSaturationChange,
+              onBandAdjustmentChange = onBandAdjustmentChange,
+              onResetAll = onResetAllTuning,
             )
           }
           item {
@@ -786,8 +834,12 @@ private fun ProfileSettingsCard(
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
       SettingToggleRow(
-        title = "Include 36×12×1 HueSatMap",
-        subtitle = "Tags 50937/50938 in linear ProPhoto RGB",
+        title = "Auto HueSatMap Calibration",
+        subtitle = if (uiState.isManualLookActive) {
+          "Manual tuning also active in Tags 50937/50938"
+        } else {
+          "Tags 50937/50938 residual correction in ProPhoto RGB"
+        },
         checked = uiState.includeHueSatMap,
         onCheckedChange = onHueSatMapToggle,
         tag = "toggle_huesatmap",

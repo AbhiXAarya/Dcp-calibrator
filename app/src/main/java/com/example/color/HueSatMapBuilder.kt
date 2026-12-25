@@ -2,7 +2,10 @@ package com.example.color
 
 import com.example.model.CieXyz
 import com.example.model.ColorCheckerRef
+import com.example.model.HueBand
+import com.example.model.HueBandAdjustment
 import com.example.model.HueSatMap
+import com.example.model.ManualColorTuning
 import com.example.model.SampledPatch
 import kotlin.math.abs
 import kotlin.math.exp
@@ -12,7 +15,8 @@ import kotlin.math.min
 /**
  * Generates an Adobe DNG-compliant 2.5D HueSatMap (ProfileHueSatMapDims / ProfileHueSatMapData1)
  * operating in linear ProPhoto RGB (ROMM RGB, D50), correcting non-linear hue and saturation
- * residuals remaining after the 3x3 ForwardMatrix1.
+ * residuals remaining after the 3x3 ForwardMatrix1 and optionally layering manual selective
+ * color pop / neutralize adjustments.
  */
 object HueSatMapBuilder {
 
@@ -44,42 +48,51 @@ object HueSatMapBuilder {
     val valScale: Double,
   )
 
+  /**
+   * Builds the calibrated Auto HueSatMap from ColorChecker patch residuals.
+   */
   fun build(
     patches: List<SampledPatch>,
     activeIndices: List<Int>,
     forwardMatrix1: DoubleArray,
     wbScale: DoubleArray,
     exposureScale: Double,
+    includeAutoCalibration: Boolean = true,
+    manualTuning: ManualColorTuning? = null,
     hueDivs: Int = DEFAULT_HUE_DIVS,
     satDivs: Int = DEFAULT_SAT_DIVS,
     valDivs: Int = DEFAULT_VAL_DIVS,
   ): HueSatMap {
     val refs = ColorCheckerRef.PATCHES
 
-    // Collect chromatic (non-neutral) patch residuals in ProPhoto HSV
+    // Collect chromatic (non-neutral) patch residuals in ProPhoto HSV when Auto calibration is enabled
     val samples = ArrayList<ResidualSample>(18)
-    for (idx in activeIndices) {
-      val ref = refs[idx]
-      if (ref.isNeutral) continue
+    if (includeAutoCalibration) {
+      for (idx in activeIndices) {
+        val ref = refs[idx]
+        if (ref.isNeutral) continue
 
-      val p = patches[idx].linearRgb
-      val predXyz = ColorMathEngine.applyMatrix3x3(
-        forwardMatrix1,
-        p.r * wbScale[0] * exposureScale,
-        p.g * wbScale[1] * exposureScale,
-        p.b * wbScale[2] * exposureScale,
-      )
+        val p = patches[idx].linearRgb
+        val predXyz = ColorMathEngine.applyMatrix3x3(
+          forwardMatrix1,
+          p.r * wbScale[0] * exposureScale,
+          p.g * wbScale[1] * exposureScale,
+          p.b * wbScale[2] * exposureScale,
+        )
 
-      val predHsv = xyzToProPhotoHsv(predXyz)
-      val refHsv = xyzToProPhotoHsv(ref.xyzD50)
-      if (predHsv.s < 0.04 || refHsv.s < 0.04 || predHsv.v < 0.01) continue
+        val predHsv = xyzToProPhotoHsv(predXyz)
+        val refHsv = xyzToProPhotoHsv(ref.xyzD50)
+        if (predHsv.s < 0.04 || refHsv.s < 0.04 || predHsv.v < 0.01) continue
 
-      val dHue = wrapHueDelta(refHsv.h - predHsv.h).coerceIn(-25.0, 25.0)
-      val satScale = (refHsv.s / predHsv.s).coerceIn(0.65, 1.35)
-      val valScale = (refHsv.v / predHsv.v).coerceIn(0.80, 1.25)
+        val dHue = wrapHueDelta(refHsv.h - predHsv.h).coerceIn(-25.0, 25.0)
+        val satScale = (refHsv.s / predHsv.s).coerceIn(0.65, 1.35)
+        val valScale = (refHsv.v / predHsv.v).coerceIn(0.80, 1.25)
 
-      samples.add(ResidualSample(predHsv.h, predHsv.s, dHue, satScale, valScale))
+        samples.add(ResidualSample(predHsv.h, predHsv.s, dHue, satScale, valScale))
+      }
     }
+
+    val activeManual = manualTuning?.takeIf { it.hasAdjustments }
 
     // DNG spec order (outer -> inner): val, hue, sat; 3 floats per entry: (hueShift, satScale, valScale)
     val data = FloatArray(valDivs * hueDivs * satDivs * 3)
@@ -91,46 +104,113 @@ object HueSatMapBuilder {
     for (vi in 0 until valDivs) {
       for (hi in 0 until hueDivs) {
         val hue = (hi.toDouble() / hueDivs) * 360.0
+        val manualKnot = if (activeManual != null) {
+          interpolateManualTuning(hue, activeManual)
+        } else {
+          HueBandAdjustment.IDENTITY
+        }
+        val globalSat = activeManual?.globalSaturation?.toDouble() ?: 1.0
+
         for (si in 0 until satDivs) {
           val sat = if (satDivs > 1) si.toDouble() / (satDivs - 1) else 0.0
 
           // Per Adobe DNG spec, sat == 0 must stay strictly neutral
-          if (sat == 0.0 || samples.isEmpty()) {
+          if (sat == 0.0) {
             data[ptr++] = 0f
             data[ptr++] = 1f
             data[ptr++] = 1f
             continue
           }
 
-          var wSum = priorWeight
-          var dHueSum = 0.0
-          var satScaleSum = priorWeight * 1.0
-          var valScaleSum = priorWeight * 1.0
+          // 1. Auto residual calibration component
+          var autoDHue = 0.0
+          var autoSat = 1.0
+          var autoVal = 1.0
+          if (samples.isNotEmpty()) {
+            var wSum = priorWeight
+            var dHueSum = 0.0
+            var satScaleSum = priorWeight * 1.0
+            var valScaleSum = priorWeight * 1.0
 
-          for (sample in samples) {
-            val dh = wrapHueDelta(hue - sample.h) / sigmaHue
-            val ds = (sat - sample.s) / sigmaSat
-            val w = exp(-0.5 * (dh * dh + ds * ds))
-            wSum += w
-            dHueSum += w * sample.dHue
-            satScaleSum += w * sample.satScale
-            valScaleSum += w * sample.valScale
+            for (sample in samples) {
+              val dh = wrapHueDelta(hue - sample.h) / sigmaHue
+              val ds = (sat - sample.s) / sigmaSat
+              val w = exp(-0.5 * (dh * dh + ds * ds))
+              wSum += w
+              dHueSum += w * sample.dHue
+              satScaleSum += w * sample.satScale
+              valScaleSum += w * sample.valScale
+            }
+
+            // Smoothly attenuate auto correction very close to the neutral axis
+            val neutralFade = (sat / 0.15).coerceIn(0.0, 1.0)
+            autoDHue = (dHueSum / wSum) * neutralFade
+            autoSat = 1.0 + ((satScaleSum / wSum) - 1.0) * neutralFade
+            autoVal = 1.0 + ((valScaleSum / wSum) - 1.0) * neutralFade
           }
 
-          // Smoothly attenuate hue/sat corrections very close to the neutral axis
-          val neutralFade = (sat / 0.15).coerceIn(0.0, 1.0)
-          val dHueOut = (dHueSum / wSum) * neutralFade
-          val satOut = 1.0 + ((satScaleSum / wSum) - 1.0) * neutralFade
-          val valOut = 1.0 + ((valScaleSum / wSum) - 1.0) * neutralFade
+          // 2. Manual selective hue & global saturation look layered smoothly on top
+          val finalDHue: Double
+          val finalSat: Double
+          val finalVal: Double
+          if (activeManual != null) {
+            // Gentle ramp right next to sat=0 avoids harsh neutral-gray clipping boundaries
+            val manualFade = (sat / 0.08).coerceIn(0.0, 1.0)
+            val targetManualSat = (manualKnot.saturation * globalSat).coerceIn(0.0, 2.5)
+            finalDHue = (autoDHue + manualKnot.hueShiftDeg * manualFade).coerceIn(-60.0, 60.0)
+            finalSat = (autoSat * (1.0 + (targetManualSat - 1.0) * manualFade)).coerceIn(0.0, 3.0)
+            finalVal = (autoVal * (1.0 + (manualKnot.luminance - 1.0) * manualFade)).coerceIn(0.5, 1.8)
+          } else {
+            finalDHue = autoDHue
+            finalSat = autoSat
+            finalVal = autoVal
+          }
 
-          data[ptr++] = dHueOut.toFloat()
-          data[ptr++] = satOut.toFloat()
-          data[ptr++] = valOut.toFloat()
+          data[ptr++] = finalDHue.toFloat()
+          data[ptr++] = finalSat.toFloat()
+          data[ptr++] = finalVal.toFloat()
         }
       }
     }
 
     return HueSatMap(hueDivs, satDivs, valDivs, data)
+  }
+
+  /**
+   * Periodic smoothstep interpolation across the ordered 8 HueBand knots around 0..360°.
+   * Guarantees exact values at every hue center, zero overshoot when adjacent hues match,
+   * and strict identity when all knots are untouched.
+   */
+  private fun interpolateManualTuning(hueDeg: Double, tuning: ManualColorTuning): HueBandAdjustment {
+    val bands = HueBand.entries
+    val h = ((hueDeg % 360.0) + 360.0) % 360.0
+
+    var leftBand = bands.last()
+    var rightBand = bands.first()
+    for (i in bands.indices) {
+      val curr = bands[i]
+      val next = bands[(i + 1) % bands.size]
+      val start = curr.centerHueDeg
+      val end = if (i == bands.lastIndex) next.centerHueDeg + 360.0 else next.centerHueDeg
+      val testH = if (i == bands.lastIndex && h < start) h + 360.0 else h
+      if (testH in start..end) {
+        leftBand = curr
+        rightBand = next
+        val span = (end - start).coerceAtLeast(1e-6)
+        val tLin = ((testH - start) / span).coerceIn(0.0, 1.0)
+        // Cubic smoothstep for natural photographic hue transitions
+        val t = (tLin * tLin * (3.0 - 2.0 * tLin)).toFloat()
+
+        val lAdj = tuning.adjustmentFor(leftBand)
+        val rAdj = tuning.adjustmentFor(rightBand)
+        return HueBandAdjustment(
+          saturation = lAdj.saturation + (rAdj.saturation - lAdj.saturation) * t,
+          hueShiftDeg = lAdj.hueShiftDeg + (rAdj.hueShiftDeg - lAdj.hueShiftDeg) * t,
+          luminance = lAdj.luminance + (rAdj.luminance - lAdj.luminance) * t,
+        )
+      }
+    }
+    return tuning.adjustmentFor(leftBand)
   }
 
   /**

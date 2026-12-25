@@ -5,6 +5,7 @@ import com.example.model.CieXyz
 import com.example.model.ColorCheckerRef
 import com.example.model.DcpProfile
 import com.example.model.HueSatMap
+import com.example.model.ManualColorTuning
 import com.example.model.PatchError
 import com.example.model.SampledPatch
 import org.apache.commons.math3.linear.Array2DRowRealMatrix
@@ -63,6 +64,7 @@ object ColorMathEngine {
     includeHueSatMap: Boolean = true,
     asShotNeutralHint: DoubleArray? = null,
     embedPolicy: Int = DcpProfile.EMBED_POLICY_ALLOW_COPYING,
+    manualTuning: ManualColorTuning? = null,
   ): DcpProfile {
     require(patches.size == ColorCheckerRef.PATCHES.size) {
       "Expected 24 sampled ColorChecker patches, got ${patches.size}."
@@ -155,14 +157,17 @@ object ColorMathEngine {
     val cmScale = if (abs(greenRef) > 1e-6) 1.0 / greenRef else 1.0
     val cm1 = DoubleArray(9) { rawCm1[it] * cmScale }
 
-    // 5. Optionally build smooth 2.5D HueSatMap from residual errors in linear ProPhoto RGB
-    val hueSatMap: HueSatMap? = if (includeHueSatMap) {
+    // 5. Build smooth 2.5D HueSatMap from residual errors and/or manual selective color tuning
+    val hasManualEdits = manualTuning?.hasAdjustments == true
+    val hueSatMap: HueSatMap? = if (includeHueSatMap || hasManualEdits) {
       HueSatMapBuilder.build(
         patches = patches,
         activeIndices = activeIndices,
         forwardMatrix1 = fm1,
         wbScale = wbScale,
         exposureScale = exposureScale,
+        includeAutoCalibration = includeHueSatMap,
+        manualTuning = manualTuning,
       )
     } else {
       null

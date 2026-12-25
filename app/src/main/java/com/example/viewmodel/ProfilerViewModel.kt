@@ -9,9 +9,13 @@ import com.example.dcp.DcpBinarySummary
 import com.example.dcp.DcpBinaryWriter
 import com.example.dng.DngRawReader
 import com.example.dng.PatchSampler
+import com.example.model.ColorTuningMode
 import com.example.model.DcpProfile
 import com.example.model.DngImageData
 import com.example.model.DngMetadata
+import com.example.model.HueBand
+import com.example.model.HueBandAdjustment
+import com.example.model.ManualColorTuning
 import com.example.model.PointF2D
 import com.example.model.QuadCorners
 import com.example.model.SampledPatch
@@ -45,10 +49,16 @@ data class ProfilerUiState(
   val includeForwardMatrix: Boolean = true,
   val useLegacyCrMagic: Boolean = false,
   val embedPolicy: Int = DcpProfile.EMBED_POLICY_ALLOW_COPYING,
+  val colorTuningMode: ColorTuningMode = ColorTuningMode.AUTO,
+  val manualTuning: ManualColorTuning = ManualColorTuning(),
+  val selectedHueBand: HueBand = HueBand.RED,
   val computedProfile: DcpProfile? = null,
   val serializedBytes: ByteArray? = null,
   val binarySummary: DcpBinarySummary? = null,
-)
+) {
+  val isManualLookActive: Boolean
+    get() = colorTuningMode == ColorTuningMode.MANUAL && manualTuning.hasAdjustments
+}
 
 class ProfilerViewModel : ViewModel() {
 
@@ -146,6 +156,11 @@ class ProfilerViewModel : ViewModel() {
       val result = withContext(Dispatchers.Default) {
         runCatching {
           val patches = PatchSampler.samplePatches(image, snapshot.corners)
+          val activeManual = if (snapshot.colorTuningMode == ColorTuningMode.MANUAL) {
+            snapshot.manualTuning
+          } else {
+            null
+          }
           val profile = ColorMathEngine.computeProfile(
             patches = patches,
             uniqueCameraModel = snapshot.uniqueCameraModel,
@@ -154,16 +169,18 @@ class ProfilerViewModel : ViewModel() {
             includeHueSatMap = snapshot.includeHueSatMap,
             asShotNeutralHint = image.metadata.asShotNeutral,
             embedPolicy = snapshot.embedPolicy,
+            manualTuning = activeManual,
           )
           val magic = if (snapshot.useLegacyCrMagic) {
             DcpBinaryWriter.DCP_MAGIC_CR
           } else {
             DcpBinaryWriter.TIFF_MAGIC_42
           }
+          val emitHueSatMap = snapshot.includeHueSatMap || (activeManual?.hasAdjustments == true)
           val bytes = DcpBinaryWriter.serialize(
             profile = profile,
             includeForwardMatrix = snapshot.includeForwardMatrix,
-            includeHueSatMap = snapshot.includeHueSatMap,
+            includeHueSatMap = emitHueSatMap,
             headerMagic = magic,
           )
           val summary = DcpBinaryWriter.inspect(bytes)
@@ -233,6 +250,40 @@ class ProfilerViewModel : ViewModel() {
     recomputeIfAvailable()
   }
 
+  fun updateColorTuningMode(mode: ColorTuningMode) {
+    _uiState.update { it.copy(colorTuningMode = mode) }
+    recomputeIfAvailable()
+  }
+
+  fun selectHueBand(band: HueBand) {
+    _uiState.update { it.copy(selectedHueBand = band) }
+  }
+
+  fun updateGlobalSaturation(value: Float) {
+    _uiState.update {
+      it.copy(
+        colorTuningMode = ColorTuningMode.MANUAL,
+        manualTuning = it.manualTuning.copy(globalSaturation = value.coerceIn(0.0f, 1.8f)),
+      )
+    }
+    recomputeIfAvailable()
+  }
+
+  fun updateBandAdjustment(band: HueBand, adjustment: HueBandAdjustment) {
+    _uiState.update {
+      it.copy(
+        colorTuningMode = ColorTuningMode.MANUAL,
+        manualTuning = it.manualTuning.withBandAdjustment(band, adjustment),
+      )
+    }
+    recomputeIfAvailable()
+  }
+
+  fun resetAllManualTuning() {
+    _uiState.update { it.copy(manualTuning = ManualColorTuning()) }
+    recomputeIfAvailable()
+  }
+
   private fun recomputeIfAvailable() {
     val snapshot = _uiState.value
     val patches = snapshot.sampledPatches
@@ -241,6 +292,11 @@ class ProfilerViewModel : ViewModel() {
     viewModelScope.launch {
       val result = withContext(Dispatchers.Default) {
         runCatching {
+          val activeManual = if (snapshot.colorTuningMode == ColorTuningMode.MANUAL) {
+            snapshot.manualTuning
+          } else {
+            null
+          }
           val profile = ColorMathEngine.computeProfile(
             patches = patches,
             uniqueCameraModel = snapshot.uniqueCameraModel,
@@ -249,16 +305,18 @@ class ProfilerViewModel : ViewModel() {
             includeHueSatMap = snapshot.includeHueSatMap,
             asShotNeutralHint = snapshot.dngImage?.metadata?.asShotNeutral,
             embedPolicy = snapshot.embedPolicy,
+            manualTuning = activeManual,
           )
           val magic = if (snapshot.useLegacyCrMagic) {
             DcpBinaryWriter.DCP_MAGIC_CR
           } else {
             DcpBinaryWriter.TIFF_MAGIC_42
           }
+          val emitHueSatMap = snapshot.includeHueSatMap || (activeManual?.hasAdjustments == true)
           val bytes = DcpBinaryWriter.serialize(
             profile = profile,
             includeForwardMatrix = snapshot.includeForwardMatrix,
-            includeHueSatMap = snapshot.includeHueSatMap,
+            includeHueSatMap = emitHueSatMap,
             headerMagic = magic,
           )
           Triple(profile, bytes, DcpBinaryWriter.inspect(bytes))
@@ -285,10 +343,11 @@ class ProfilerViewModel : ViewModel() {
     } else {
       DcpBinaryWriter.TIFF_MAGIC_42
     }
+    val emitHueSatMap = snapshot.includeHueSatMap || snapshot.isManualLookActive
     val bytes = DcpBinaryWriter.serialize(
       profile = profile,
       includeForwardMatrix = snapshot.includeForwardMatrix,
-      includeHueSatMap = snapshot.includeHueSatMap,
+      includeHueSatMap = emitHueSatMap,
       headerMagic = magic,
     )
     _uiState.update {
